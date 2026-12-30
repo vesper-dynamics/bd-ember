@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --locked
+cargo run --locked -- --headless-check
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate assets/org.babydragon.ember.desktop
+fi

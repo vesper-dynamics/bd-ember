@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ember
+GenericName=Terminal Emulator
+Comment=Fast GPU-rendered terminal emulator for Baby Dragon
+Exec=bd-ember
+Icon=org.babydragon.ember
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;command;prompt;
+StartupNotify=true
+StartupWMClass=org.babydragon.ember
