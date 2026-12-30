@@ -158,6 +158,7 @@ impl EmberWindow {
         &mut self,
         shell_override: Option<ShellProfile>,
         cwd: Option<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
         let pane_id = PaneId(self.alloc_id());
@@ -173,9 +174,13 @@ impl EmberWindow {
             }
         };
 
-        let sub = cx.subscribe(&view, move |this, _entity, event: &TerminalEvent, cx| {
-            this.handle_terminal_event(pane_id, event, cx);
-        });
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _entity, event: &TerminalEvent, window, cx| {
+                this.handle_terminal_event(pane_id, event, window, cx);
+            },
+        );
 
         let default_title = cwd
             .as_ref()
@@ -205,7 +210,7 @@ impl EmberWindow {
         cx: &mut Context<Self>,
     ) {
         let inherited_cwd = cwd.or_else(|| self.active_pane_cwd());
-        let Some(pane_id) = self.spawn_pane(shell_override, inherited_cwd, cx) else {
+        let Some(pane_id) = self.spawn_pane(shell_override, inherited_cwd, window, cx) else {
             return;
         };
         let tab_id = self.alloc_id();
@@ -225,7 +230,7 @@ impl EmberWindow {
             return;
         };
         let cwd = self.active_pane_cwd();
-        let Some(new_id) = self.spawn_pane(None, cwd, cx) else {
+        let Some(new_id) = self.spawn_pane(None, cwd, window, cx) else {
             return;
         };
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
@@ -361,6 +366,7 @@ impl EmberWindow {
         &mut self,
         pane_id: PaneId,
         event: &TerminalEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -376,8 +382,11 @@ impl EmberWindow {
                 }
                 cx.notify();
             }
-            TerminalEvent::Bell | TerminalEvent::Exited(_) => {
+            TerminalEvent::Bell => {
                 cx.notify();
+            }
+            TerminalEvent::Exited(_) => {
+                self.force_close_pane(pane_id, window, cx);
             }
             TerminalEvent::OpenLink(url) => {
                 self.open_external_link(url);
@@ -699,8 +708,8 @@ impl EmberWindow {
                     cx,
                 );
                 let p1 = self.tabs.first().map(|t| t.active_pane);
-                let p2 = self.spawn_pane(Some(demo_shell(top_right)), None, cx);
-                let p3 = self.spawn_pane(Some(demo_shell(bot_right)), None, cx);
+                let p2 = self.spawn_pane(Some(demo_shell(top_right)), None, window, cx);
+                let p3 = self.spawn_pane(Some(demo_shell(bot_right)), None, window, cx);
                 if let (Some(p1), Some(p2), Some(p3)) = (p1, p2, p3)
                     && let Some(tab) = self.tabs.get_mut(0)
                 {
@@ -769,9 +778,16 @@ impl EmberWindow {
                     .get(id)
                     .map(|entry| entry.view.clone().into_any_element())
                     .unwrap_or_else(|| div().into_any_element());
+                let pane_title = self
+                    .panes
+                    .get(id)
+                    .map(|e| e.title.clone())
+                    .unwrap_or_else(|| "Ember".to_string());
                 let pid = *id;
                 div()
                     .flex_1()
+                    .flex()
+                    .flex_col()
                     .size_full()
                     .min_w_0()
                     .min_h_0()
@@ -785,7 +801,42 @@ impl EmberWindow {
                             cx.notify();
                         }),
                     )
-                    .child(pane_view)
+                    .when(multi_pane, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .bg(p.panel)
+                                .border_b_1()
+                                .border_color(p.border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if is_active { p.body } else { p.muted })
+                                        .child(pane_title),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("pane-close-{}", pid.0)))
+                                        .px(px(4.0))
+                                        .text_xs()
+                                        .text_color(p.muted)
+                                        .hover(|s| s.text_color(p.body))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_close_pane(pid, window, cx);
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                    })
+                    .child(div().flex_1().min_h_0().size_full().child(pane_view))
                     .into_any_element()
             }
             PaneNode::Split {
@@ -995,11 +1046,23 @@ impl EmberWindow {
             )
     }
 
-    fn render_context_menu(&self, menu: &ContextMenuState, cx: &Context<Self>) -> impl IntoElement {
+    fn render_context_menu(
+        &self,
+        menu: &ContextMenuState,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let p = palette();
         let pid = menu.pane_id;
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
+        let menu_w = 200.0_f32;
+        let menu_h = 250.0_f32;
         let x: f32 = menu.position.x.into();
         let y: f32 = menu.position.y.into();
+        let clamped_x = x.clamp(8.0, (vp_w - menu_w - 8.0).max(8.0));
+        let clamped_y = y.clamp(38.0, (vp_h - menu_h - 8.0).max(38.0));
 
         let item = |id: &'static str, label: &'static str| {
             div()
@@ -1011,19 +1074,24 @@ impl EmberWindow {
                 .text_color(p.body)
                 .hover(|s| s.bg(p.hover))
                 .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(label)
         };
 
         let mut box_el = div()
             .absolute()
-            .left(px(x.max(8.0)))
-            .top(px(y.max(36.0)))
-            .w(px(195.0))
+            .left(px(clamped_x))
+            .top(px(clamped_y))
+            .w(px(menu_w))
             .p(px(5.0))
             .rounded(px(8.0))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(2.0));
@@ -1378,7 +1446,7 @@ impl Render for EmberWindow {
             })
             .child(div().flex_1().min_h_0().size_full().child(body))
             .when_some(self.context_menu.as_ref(), |el, menu| {
-                el.child(self.render_context_menu(menu, cx))
+                el.child(self.render_context_menu(menu, window, cx))
             })
             .when(self.settings_open, |el| {
                 el.child(self.render_settings_modal(cx))
