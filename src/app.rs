@@ -76,6 +76,8 @@ impl Focusable for EmberWindow {
 
 fn desktop_to_theme(dt: DesktopTheme) -> Theme {
     match dt {
+        DesktopTheme::Dark => Theme::Dark,
+        DesktopTheme::Light => Theme::Light,
         DesktopTheme::Vesper => Theme::Vesper,
         DesktopTheme::Obsidian => Theme::Obsidian,
         DesktopTheme::Dawn => Theme::Dawn,

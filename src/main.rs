@@ -46,7 +46,7 @@ fn main() {
             }
         })
         .detach();
-        bd_gui::start_theme_sync(cx, bd_gui::DesktopTheme::Vesper, None);
+        bd_gui::start_theme_sync(cx, bd_gui::DesktopTheme::Dark, None);
         let opts = ember_window_options(cx);
         let opened = cx.open_window(opts, move |window, cx| {
             window.set_window_title("Ember");
