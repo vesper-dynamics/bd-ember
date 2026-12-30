@@ -6,6 +6,8 @@ built on [`bd-pty`](../bd-pty), [`bd-terminal-view`](../bd-terminal-view),
 
 ![Ember clean default terminal](assets/screenshots/main.png)
 
+*Real isolated terminal capture with synthetic command output; illustrative text, not measured benchmark results.*
+
 ## Features
 
 - **Fast VT + GPU rendering**: `libghostty-vt 1.1.0` parsing (384.8 MiB/s) +
