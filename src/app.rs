@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use bd_gui::{
-    ButtonVariant, DesktopTheme, Icon, TextField, button_variant, drag_spacer,
+    ButtonVariant, DesktopTheme, Icon, TextField, button_variant, drag_spacer, header_identity,
     header_window_buttons, icon_button, modal_backdrop, modal_card, palette, pill, resize_grips,
     section_label, titlebar_shell, toggle_row,
 };
@@ -44,9 +44,9 @@ struct ContextMenuState {
     has_selection: bool,
 }
 
-struct ConfirmCloseState {
-    pane_id: PaneId,
-    label: String,
+enum CloseTarget {
+    Pane { id: PaneId, label: String },
+    Window { running: usize },
 }
 
 /// Top-level Ember terminal window managing tabs, split panes, find bar,
@@ -62,9 +62,12 @@ pub struct EmberWindow {
     find_open: bool,
     find_field: Option<Entity<TextField>>,
     find_state: SearchState,
+    find_query: String,
+    _find_sub: Option<Subscription>,
+    applied_theme: Theme,
     settings_open: bool,
     context_menu: Option<ContextMenuState>,
-    confirm_close: Option<ConfirmCloseState>,
+    confirm_close: Option<CloseTarget>,
     status_notice: Option<String>,
 }
 
@@ -117,7 +120,17 @@ impl EmberWindow {
                     Err(_) => std::process::abort(),
                 },
             ));
+        // Typed text reaches the field after its key event, so search when the
+        // field itself changes.
+        let find_sub = find_field
+            .as_ref()
+            .map(|field| cx.observe(field, |this, _, cx| this.run_find_query(cx)));
         let focus_handle = cx.focus_handle();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| this.may_close_window(cx))
+                .unwrap_or(true)
+        });
 
         let mut this = Self {
             config,
@@ -130,6 +143,9 @@ impl EmberWindow {
             find_open: false,
             find_field,
             find_state: SearchState::default(),
+            find_query: String::new(),
+            _find_sub: find_sub,
+            applied_theme: Self::shared_theme(),
             settings_open: false,
             context_menu: None,
             confirm_close: None,
@@ -289,8 +305,8 @@ impl EmberWindow {
                 .view
                 .update(cx, |v, _cx| !v.has_exited() && v.has_foreground_process());
             if running {
-                self.confirm_close = Some(ConfirmCloseState {
-                    pane_id,
+                self.confirm_close = Some(CloseTarget::Pane {
+                    id: pane_id,
                     label: entry.title.clone(),
                 });
                 cx.notify();
@@ -298,6 +314,29 @@ impl EmberWindow {
             }
         }
         self.force_close_pane(pane_id, window, cx);
+    }
+
+    /// Whether the whole window may close now. Asks first when the user wants
+    /// confirmation and any tab still has a foreground command.
+    fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.config.confirm_close_running {
+            return true;
+        }
+        let running = self
+            .panes
+            .values()
+            .filter(|entry| {
+                entry
+                    .view
+                    .update(cx, |v, _| !v.has_exited() && v.has_foreground_process())
+            })
+            .count();
+        if running == 0 {
+            return true;
+        }
+        self.confirm_close = Some(CloseTarget::Window { running });
+        cx.notify();
+        false
     }
 
     fn force_close_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,8 +466,14 @@ impl EmberWindow {
         if let Some(path) = &self.config_path {
             let _ = self.config.save_to(path);
         }
-        let shared = Self::shared_theme();
-        let term_cfg = self.config.to_terminal_config(shared, None, None);
+        self.restyle_panes(cx);
+    }
+
+    fn restyle_panes(&mut self, cx: &mut Context<Self>) {
+        self.applied_theme = Self::shared_theme();
+        let term_cfg = self
+            .config
+            .to_terminal_config(self.applied_theme, None, None);
         for pane in self.panes.values() {
             pane.view
                 .update(cx, |v, cx| v.apply_settings(&term_cfg, cx));
@@ -441,6 +486,11 @@ impl EmberWindow {
             return;
         };
         let query = field.read(cx).text().to_string();
+        // The field also reports caret and focus changes; keep the current match.
+        if !self.find_open || query == self.find_query {
+            return;
+        }
+        self.find_query.clone_from(&query);
         if let Some(id) = self.active_pane_id()
             && let Some(pane) = self.panes.get(&id)
         {
@@ -449,8 +499,33 @@ impl EmberWindow {
         cx.notify();
     }
 
+    fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_open {
+            self.close_find(window, cx);
+            return;
+        }
+        self.find_open = true;
+        if let Some(field) = &self.find_field {
+            let fh = field.read(cx).focus_handle(cx);
+            fh.focus(window, cx);
+        }
+        self.run_find_query(cx);
+        cx.notify();
+    }
+
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if !self.settings_open
+            && let Some(id) = self.active_pane_id()
+        {
+            self.focus_pane(id, window, cx);
+        }
+        cx.notify();
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = false;
+        self.find_query.clear();
         self.find_state = SearchState::default();
         if let Some(id) = self.active_pane_id()
             && let Some(pane) = self.panes.get(&id)
@@ -502,11 +577,7 @@ impl EmberWindow {
                 return;
             }
             if self.settings_open {
-                self.settings_open = false;
-                if let Some(id) = self.active_pane_id() {
-                    self.focus_pane(id, window, cx);
-                }
-                cx.notify();
+                self.toggle_settings(window, cx);
                 return;
             }
             if self.find_open {
@@ -534,8 +605,10 @@ impl EmberWindow {
                 cx.notify();
                 return;
             }
-            self.run_find_query(cx);
-            return;
+            // Plain typing belongs to the field; window shortcuts still work.
+            if !ctrl {
+                return;
+            }
         }
 
         if ctrl && shift && !alt {
@@ -563,16 +636,7 @@ impl EmberWindow {
                     return;
                 }
                 "f" | "F" => {
-                    self.find_open = !self.find_open;
-                    if self.find_open {
-                        if let Some(field) = &self.find_field {
-                            let fh = field.read(cx).focus_handle(cx);
-                            fh.focus(window, cx);
-                        }
-                    } else {
-                        self.close_find(window, cx);
-                    }
-                    cx.notify();
+                    self.toggle_find(window, cx);
                     return;
                 }
                 "tab" => {
@@ -615,8 +679,7 @@ impl EmberWindow {
         if ctrl && !shift && !alt {
             match ks.key.as_str() {
                 "," => {
-                    self.settings_open = !self.settings_open;
-                    cx.notify();
+                    self.toggle_settings(window, cx);
                 }
                 "tab" => {
                     if !self.tabs.is_empty() {
@@ -819,6 +882,10 @@ impl EmberWindow {
                                     div()
                                         .text_xs()
                                         .text_color(if is_active { p.body } else { p.muted })
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
                                         .child(pane_title),
                                 )
                                 .child(
@@ -865,7 +932,6 @@ impl EmberWindow {
     }
 
     fn render_header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let p = palette();
         let client = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
@@ -877,16 +943,99 @@ impl EmberWindow {
             .map(|t| self.tab_title(t))
             .unwrap_or_else(|| "Ember".to_string());
 
-        let mut left = div().flex().items_center().gap(px(6.0)).min_w_0();
-        if multi_tab {
-            for (idx, tab) in self.tabs.iter().enumerate() {
-                let active = idx == self.active_tab;
-                let title = self.tab_title(tab);
-                let close_pane = tab.active_pane;
-                let tab_btn = div()
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                icon_button("ember-new-tab", Icon::Plus, "New Tab (Ctrl+Shift+T)", false).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.open_new_tab(None, None, None, window, cx);
+                    }),
+                ),
+            )
+            .child(
+                icon_button(
+                    "ember-split-h",
+                    Icon::SplitRight,
+                    "Split Right (Ctrl+Shift+D)",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.split_active_pane(SplitAxis::Horizontal, window, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "ember-split-v",
+                    Icon::SplitDown,
+                    "Split Down (Ctrl+Shift+E)",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.split_active_pane(SplitAxis::Vertical, window, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "ember-find",
+                    Icon::Search,
+                    "Find (Ctrl+Shift+F)",
+                    self.find_open,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
+            )
+            .child(
+                icon_button(
+                    "ember-settings",
+                    Icon::Settings,
+                    "Settings (Ctrl+,)",
+                    self.settings_open,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+            );
+
+        titlebar_shell()
+            .child(actions)
+            .map(|bar| {
+                if multi_tab {
+                    bar.child(self.render_tabs(cx))
+                        .child(drag_spacer(client).min_w(px(64.0)))
+                } else {
+                    bar.child(header_identity(single_title, client))
+                }
+            })
+            .child(header_window_buttons(
+                window,
+                cx.listener(|this, _, window, cx| {
+                    if this.may_close_window(cx) {
+                        window.remove_window();
+                    }
+                }),
+            ))
+    }
+
+    /// Tabs shrink together so they never push the window controls away.
+    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette();
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(4.0))
+            .min_w_0()
+            .overflow_hidden();
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let active = idx == self.active_tab;
+            let close_pane = tab.active_pane;
+            tabs = tabs.child(
+                div()
                     .id(SharedString::from(format!("ember-tab-{}", tab.id)))
                     .flex()
                     .items_center()
+                    .min_w(px(44.0))
+                    .max_w(px(220.0))
                     .gap(px(6.0))
                     .px(px(10.0))
                     .py(px(4.0))
@@ -900,10 +1049,18 @@ impl EmberWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.switch_tab(idx, window, cx);
                     }))
-                    .child(title)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .child(self.tab_title(tab)),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("ember-tab-close-{}", tab.id)))
+                            .flex_none()
                             .px(px(3.0))
                             .text_xs()
                             .text_color(p.muted)
@@ -913,86 +1070,10 @@ impl EmberWindow {
                                 this.request_close_pane(close_pane, window, cx);
                             }))
                             .child("×"),
-                    );
-                left = left.child(tab_btn);
-            }
-        } else {
-            left = left.child(
-                div()
-                    .text_sm()
-                    .text_color(p.body)
-                    .px(px(6.0))
-                    .child(single_title),
+                    ),
             );
         }
-
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                icon_button("ember-new-tab", Icon::Plus, "New Tab (Ctrl+Shift+T)", false).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_new_tab(None, None, None, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                button_variant("ember-split-h", "Split |", ButtonVariant::Ghost).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.split_active_pane(SplitAxis::Horizontal, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                button_variant("ember-split-v", "Split —", ButtonVariant::Ghost).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.split_active_pane(SplitAxis::Vertical, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                icon_button(
-                    "ember-find",
-                    Icon::Search,
-                    "Find (Ctrl+Shift+F)",
-                    self.find_open,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.find_open = !this.find_open;
-                    if this.find_open {
-                        if let Some(field) = &this.find_field {
-                            let fh = field.read(cx).focus_handle(cx);
-                            fh.focus(window, cx);
-                        }
-                    } else {
-                        this.close_find(window, cx);
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(
-                icon_button(
-                    "ember-settings",
-                    Icon::Settings,
-                    "Settings (Ctrl+,)",
-                    self.settings_open,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    this.settings_open = !this.settings_open;
-                    cx.notify();
-                })),
-            )
-            .child(header_window_buttons(window, |_, window, _| {
-                window.remove_window();
-            }));
-
-        titlebar_shell()
-            .px(px(8.0))
-            .justify_between()
-            .child(left)
-            .child(drag_spacer(client))
-            .child(actions)
+        tabs
     }
 
     fn render_find_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1176,8 +1257,11 @@ impl EmberWindow {
 
     fn render_settings_modal(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = palette();
-        let themes: [(Option<Theme>, &'static str, &'static str); 6] = [
+        let themes: [(Option<Theme>, &'static str, &'static str); 9] = [
             (None, "set-theme-desktop", "Desktop"),
+            (Some(Theme::Dragon), "set-theme-dragon", "Dragon"),
+            (Some(Theme::Dark), "set-theme-dark", "Dark"),
+            (Some(Theme::Light), "set-theme-light", "Light"),
             (Some(Theme::Vesper), "set-theme-vesper", "Vesper"),
             (Some(Theme::Ember), "set-theme-ember", "Ember"),
             (Some(Theme::Aurora), "set-theme-aurora", "Aurora"),
@@ -1374,24 +1458,32 @@ impl EmberWindow {
         )
     }
 
-    fn render_confirm_close(
-        &self,
-        state: &ConfirmCloseState,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn render_confirm_close(&self, target: &CloseTarget, cx: &Context<Self>) -> impl IntoElement {
         let p = palette();
-        let pid = state.pane_id;
+        let (heading, detail, confirm, pane) = match target {
+            CloseTarget::Pane { id, label } => (
+                "Close running terminal?",
+                format!(
+                    "A foreground command is still running in \"{label}\". Closing it will terminate that process group."
+                ),
+                "Close Pane",
+                Some(*id),
+            ),
+            CloseTarget::Window { running } => (
+                "Close Ember?",
+                match running {
+                    1 => "A command is still running in this window. Closing it will terminate that command.".to_string(),
+                    n => format!(
+                        "{n} commands are still running in this window. Closing it will terminate all of them."
+                    ),
+                },
+                "Close Window",
+                None,
+            ),
+        };
         modal_backdrop().child(
-            modal_card("Close running terminal?", 380.0)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.muted)
-                        .child(format!(
-                            "A foreground command is still running in \"{}\". Closing it will terminate that process group.",
-                            state.label
-                        )),
-                )
+            modal_card(heading, 380.0)
+                .child(div().text_xs().text_color(p.muted).child(detail))
                 .child(
                     div()
                         .flex()
@@ -1405,9 +1497,10 @@ impl EmberWindow {
                                 })),
                         )
                         .child(
-                            button_variant("confirm-kill", "Close Pane", ButtonVariant::Danger)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.force_close_pane(pid, window, cx);
+                            button_variant("confirm-kill", confirm, ButtonVariant::Danger)
+                                .on_click(cx.listener(move |this, _, window, cx| match pane {
+                                    Some(id) => this.force_close_pane(id, window, cx),
+                                    None => window.remove_window(),
                                 })),
                         ),
                 ),
@@ -1417,6 +1510,10 @@ impl EmberWindow {
 
 impl Render for EmberWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Shared theme changes repaint every window; carry them into open panes.
+        if self.applied_theme != Self::shared_theme() {
+            self.restyle_panes(cx);
+        }
         let p = palette();
         let body = if let Some(tab) = self.tabs.get(self.active_tab) {
             let multi_pane = tab.root.leaf_ids().len() > 1;
@@ -1439,12 +1536,23 @@ impl Render for EmberWindow {
             .when_some(self.status_notice.clone(), |el, msg| {
                 el.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .px(px(12.0))
                         .py(px(4.0))
                         .bg(p.raised)
                         .text_xs()
                         .text_color(p.alert)
-                        .child(msg),
+                        .child(msg)
+                        .child(
+                            icon_button("dismiss-notice", Icon::Close, "Dismiss", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.status_notice = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 )
             })
             .child(div().flex_1().min_h_0().size_full().child(body))

@@ -19,3 +19,13 @@
   exercised in the isolated test environment.
 - Background opacity (`background_opacity < 1.0`) is supported in the renderer
   alpha channel, subject to compositor surface translucency support.
+
+## 2026-12-31 · Header and correctness pass
+
+- The header leads with icon actions, then tabs or the path, then window controls.
+  Tabs shrink instead of pushing the controls away.
+- Open terminals follow live desktop theme changes; find searches the text as
+  typed; closing the window asks first while a command runs; configuration saves
+  use an exclusive temporary file and absolute XDG paths.
+- `./scripts/interaction-smoke` checks the header, live theme and guarded close
+  with real pointer input in a private nested session, and captures find.

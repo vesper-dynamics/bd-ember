@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Real pointer and keyboard checks for Ember in a private nested Wayland session.
+# Never connects to the host display, D-Bus session or user configuration.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+target="$(realpath -m "${CARGO_TARGET_DIR:-target}")"
+if [[ "${1:-}" != --isolated ]]; then
+    cargo build --locked --bin bd-ember
+    (cd ../bd-compositor && CARGO_TARGET_DIR="$target" cargo build --locked)
+    (cd ../bd-files && CARGO_TARGET_DIR="$target" cargo build --locked --example private-capture)
+    (cd ../bd-desktop && CARGO_TARGET_DIR="$target" cargo build --locked --example overview-input)
+    logs=$(mktemp -d "$target/interaction-smoke.XXXXXX")
+    echo "Private captures: $logs"
+    exec unshare --user --map-root-user --mount --net --pid --fork --kill-child --mount-proc --propagation private bash -c '
+      set -e
+      ulimit -c 0
+      mount -t tmpfs -o mode=1777,size=256M tmpfs /tmp
+      mkdir -m1777 /tmp/.X11-unix
+      exec "$1/scripts/interaction-smoke" --isolated "$2" "$3"
+    ' bash "$root" "$target" "$logs"
+fi
+test "$(id -u)" = 0
+test "$(stat -f -c %T /tmp)" = tmpfs
+target=$2
+logs=$3
+tmp=$(mktemp -d /tmp/bd-daily-driver-smoke.XXXXXX)
+mkdir -m700 "$tmp"/{home,run,config,cache,data}
+mkdir "$tmp/config/baby-dragon"
+cat >"$tmp/check.sh" <<'INNER'
+set -euo pipefail
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities --socket bd-host --width 1440 --height 900 >"$LOGS/host.log" 2>&1 &
+for _ in $(seq 100); do [[ -S "$XDG_RUNTIME_DIR/bd-host" ]] && break; sleep .1; done
+WAYLAND_DISPLAY=bd-host "$TARGET/debug/bd-compositor" --nested --screencopy on --shell-program /usr/bin/sleep --shell-arg 60 >"$LOGS/comp.log" 2>&1 & comp=$!
+for _ in $(seq 100); do [[ -S "$XDG_RUNTIME_DIR/bd-dragon-1" ]] && break; sleep .1; done
+python3 -I "$ROOT/scripts/interaction-probe.py" "$comp"
+INNER
+env -i PATH=/usr/bin:/bin HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" \
+    XDG_CACHE_HOME="$tmp/cache" XDG_DATA_HOME="$tmp/data" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$tmp/no-system-bus" \
+    LIBGL_ALWAYS_SOFTWARE=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json QT_QPA_PLATFORM=offscreen \
+    BD_DAILY_SMOKE=private BD_FILES_CAPTURE=private ROOT="$root" TARGET="$target" LOGS="$logs" \
+    dbus-run-session -- bash "$tmp/check.sh"
