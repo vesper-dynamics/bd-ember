@@ -1,8 +1,10 @@
 //! Safe, versioned user configuration for Ember (`bd-ember`).
 
+use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bd_pty::ShellProfile;
 use bd_terminal_view::{BellMode, CursorShape, TerminalConfig, TerminalPalette};
@@ -215,9 +217,10 @@ impl EmberConfig {
 
     /// Default XDG config path (`$XDG_CONFIG_HOME/baby-dragon/ember.json`).
     pub fn default_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        let base = config_base(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )?;
         Some(base.join("baby-dragon").join("ember.json"))
     }
 
@@ -238,11 +241,43 @@ impl EmberConfig {
         }
         let clean = self.clone().sanitized();
         let json = serde_json::to_string_pretty(&clean).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json.as_bytes())?;
-        fs::rename(&tmp, path)?;
-        Ok(())
+        // An exclusively created sibling cannot follow a planted link or be
+        // shared with another Ember window saving at the same moment.
+        let (tmp, mut file) = create_unique_sibling(path)?;
+        let written = file
+            .write_all(json.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&tmp, path));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written
     }
+}
+
+fn create_unique_sibling(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..64 {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{serial}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
+
+/// XDG base directories must be absolute; relative values are ignored.
+fn config_base(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let absolute = |value: OsString| Some(PathBuf::from(value)).filter(|p| p.is_absolute());
+    xdg.and_then(absolute)
+        .or_else(|| home.and_then(absolute).map(|h| h.join(".config")))
 }
 
 #[cfg(test)]
@@ -269,6 +304,8 @@ mod tests {
         assert!(cfg.save_to(&path).is_ok());
         let loaded = EmberConfig::load_from(&path);
         assert_eq!(loaded, cfg);
+        let left = fs::read_dir(dir.path()).map(Iterator::count).ok();
+        assert_eq!(left, Some(1), "no temporary files remain");
 
         let crazy = EmberConfig {
             font_size: 999.0,
@@ -282,5 +319,27 @@ mod tests {
         assert_eq!(crazy.background_opacity, 0.5);
         assert_eq!(crazy.scrollback_lines, 500);
         assert_eq!(crazy.font_family, "JetBrains Mono");
+    }
+
+    #[test]
+    fn saving_never_writes_through_an_existing_temporary_link() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let victim = dir.path().join("victim");
+        assert!(fs::write(&victim, "keep").is_ok());
+        let planted = dir.path().join("ember.json.tmp");
+        assert!(std::os::unix::fs::symlink(&victim, planted).is_ok());
+        let path = dir.path().join("ember.json");
+        assert!(EmberConfig::default().save_to(&path).is_ok());
+        assert_eq!(fs::read_to_string(&victim).ok().as_deref(), Some("keep"));
+    }
+
+    #[test]
+    fn relative_base_directories_are_ignored() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(config_base(os("/x"), os("/h")), Some("/x".into()));
+        assert_eq!(config_base(os("x"), os("/h")), Some("/h/.config".into()));
+        assert_eq!(config_base(os(""), os("h")), None);
     }
 }
