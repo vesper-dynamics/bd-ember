@@ -1,144 +1,19 @@
-#!/usr/bin/env bash
-# Isolated nested Wayland screenshot capture for bd-ember.
-# Never connects to host Plasma, physical DRM, or host X sockets.
-set -euo pipefail
-cd "$(dirname "$0")/.."
-root="$PWD"
-target="$(realpath -m "${CARGO_TARGET_DIR:-target}")"
-if [[ "${1:-}" != --isolated ]]; then
-    cargo build --locked --bin bd-ember
-    (cd ../bd-compositor && cargo build --locked)
-    (cd ../bd-files && cargo build --locked --example private-capture)
-    comp="$root/../bd-compositor/target/debug/bd-compositor"
-    capture="$root/../bd-files/target/debug/examples/private-capture"
-    if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
-        comp="$target/debug/bd-compositor"
-        capture="$target/debug/examples/private-capture"
-    fi
-    mkdir -p "$root/assets/screenshots"
-    exec unshare --user --map-root-user --mount --net --pid --fork --mount-proc --propagation private bash -c '
-      set -e
-      mount -t tmpfs -o mode=1777,size=256M tmpfs /tmp
-      mkdir -m1777 /tmp/.X11-unix
-      exec "$1/scripts/visual-smoke" --isolated "$2" "$3" "$4"
-    ' bash "$root" "$target" "$comp" "$capture"
-fi
-test "$(id -u)" = 0
-test "$(stat -f -c %T /tmp)" = tmpfs
-test ! -e /tmp/.X0-lock
-target=$2
-comp_binary=$3
-capture_binary=$4
-tmp=$(mktemp -d /tmp/bd-daily-driver-smoke.XXXXXX)
-mkdir -p "$tmp"/{home,run,config/baby-dragon,cache,data}
-chmod 700 "$tmp/run"
+#!/usr/bin/env python3
+"""Picture Ember with one terminal, with splits and in its settings."""
+from pathlib import Path
+import sys
 
-cat >"$tmp/check.sh" <<'INNER'
-set -euo pipefail
-host= comp=
-cleanup(){ for pid in "${comp:-}" "${host:-}"; do [[ -z "$pid" ]] || kill -TERM "$pid" 2>/dev/null || true; done; }
-trap cleanup EXIT
-kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities --socket bd-host --width 1280 --height 800 >"$TMPROOT/host.log" 2>&1 & host=$!
-for i in $(seq 1 100); do [[ -S "$XDG_RUNTIME_DIR/bd-host" ]] && break; sleep .1; done
-test -S "$XDG_RUNTIME_DIR/bd-host"
-WAYLAND_DISPLAY=bd-host "$COMP" --nested --screencopy on --shell-program /usr/bin/sleep --shell-arg 60 >"$TMPROOT/comp.log" 2>&1 & comp=$!
-for i in $(seq 1 100); do [[ -S "$XDG_RUNTIME_DIR/bd-dragon-1" ]] && break; sleep .1; done
-test -S "$XDG_RUNTIME_DIR/bd-dragon-1"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bd-testkit"))
+from bd_testkit import run
 
-python3 - "$comp" <<'PY'
-import json, os, socket, subprocess, sys, time
+def test(kit):
+    desktop = kit.desktop()
+    for name in ("main", "splits", "settings"):
+        app = desktop.app("bd-ember", "--visual-demo", name)
+        desktop.windows(1)
+        desktop.shot(name, settle=1)
+        app.terminate()
+        desktop.windows(0)
 
-comp_pid = sys.argv[1]
-nested_env = dict(os.environ, WAYLAND_DISPLAY="bd-dragon-1")
-app_bin = os.environ["APP"]
-capture_bin = os.environ["CAPTURE"]
-out_dir = os.environ["OUTDIR"]
 
-def state():
-    try:
-        for pid in open(f"/proc/{comp_pid}/task/{comp_pid}/children").read().split():
-            env = dict(
-                x.split(b"=", 1)
-                for x in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
-                if b"=" in x
-            )
-            path, token = env.get(b"BD_CONTROL_SOCKET"), env.get(b"BD_CONTROL_TOKEN")
-            if not path or not token:
-                continue
-            with socket.socket(socket.AF_UNIX) as s:
-                s.settimeout(1.0)
-                s.connect(path)
-                s.sendall(json.dumps({"version": 1, "token": token.decode(), "action": {"kind": "snapshot"}}).encode() + b"\n")
-                return json.loads(s.makefile("rb").readline())
-    except (OSError, ValueError):
-        pass
-    return {}
-
-def wait_for_window(timeout=12):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        s = state()
-        wins = s.get("windows", [])
-        if len(wins) == 1 and wins[0].get("committed_geometry"):
-            return s
-        time.sleep(0.1)
-    raise SystemExit(f"Timed out waiting for bd-ember window: {state()}")
-
-for demo, fname in [
-    ("main", "main.png"),
-    ("splits", "splits-tabs.png"),
-    ("settings", "settings.png"),
-]:
-    log_path = os.path.join(os.environ["TMPROOT"], f"app-{demo}.log")
-    log_file = open(log_path, "wb")
-    proc = subprocess.Popen(
-        [app_bin, "--visual-demo", demo],
-        env=nested_env,
-        stdout=log_file,
-        stderr=log_file,
-    )
-    try:
-        try:
-            wait_for_window()
-        except SystemExit:
-            log_file.close()
-            print(open(log_path, "r", errors="replace").read(), file=sys.stderr)
-            raise
-        time.sleep(1.0)
-        subprocess.run(
-            [capture_bin, os.path.join(out_dir, fname)],
-            env=dict(nested_env, BD_FILES_CAPTURE="private"),
-            check=True,
-            timeout=10,
-        )
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        log_file.close()
-        time.sleep(0.3)
-
-print("Captured main.png, splits-tabs.png, settings.png")
-PY
-INNER
-
-env -i \
-    PATH="/usr/bin:/bin" \
-    HOME="$tmp/home" \
-    XDG_RUNTIME_DIR="$tmp/run" \
-    XDG_CONFIG_HOME="$tmp/config" \
-    XDG_CACHE_HOME="$tmp/cache" \
-    XDG_DATA_HOME="$tmp/data" \
-    XDG_SESSION_TYPE=wayland \
-    QT_QPA_PLATFORM=wayland \
-    LIBGL_ALWAYS_SOFTWARE=1 \
-    VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
-    WGPU_BACKEND=vulkan \
-    TMPROOT="$tmp" \
-    COMP="$comp_binary" \
-    APP="$target/debug/bd-ember" \
-    CAPTURE="$capture_binary" \
-    OUTDIR="$root/assets/screenshots" \
-    dbus-run-session -- bash "$tmp/check.sh"
+run(test, {"bd-ember": ["bd-ember"]})
