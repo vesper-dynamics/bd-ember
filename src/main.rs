@@ -8,11 +8,11 @@ mod layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bd_gui::ui::AppContext;
+use bd_gui::runtime::{RuntimeApp, ShutdownPolicy, open_window_with_guard, spawn_and_activate};
 use bd_pty::ShellProfile;
 use bd_terminal_view::{RenderSnapshot, TerminalConfig, TerminalCore, runtime_version};
 
-use crate::app::{EmberWindow, ember_window_options};
+use crate::app::{EmberWindow, ember_window_spec};
 use crate::cli::{HELP_TEXT, parse_args};
 use crate::config::EmberConfig;
 
@@ -39,28 +39,21 @@ fn main() {
         return;
     }
 
-    bd_gui::application().run(move |cx| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+    RuntimeApp::new()
+        .shutdown(ShutdownPolicy::WhenAllWindowsClosed)
+        .run(move |cx| {
+            let Ok(spec) = ember_window_spec() else {
                 cx.quit();
-            }
-        })
-        .detach();
-        bd_gui::start_theme_sync(cx);
-        let opts = ember_window_options(cx);
-        let opened = cx.open_window(opts, move |window, cx| {
-            window.set_window_title("Ember");
-            cx.new(|cx| EmberWindow::new(cli, window, cx))
+                return;
+            };
+            let opened = open_window_with_guard(
+                cx,
+                &spec,
+                move |window, cx| EmberWindow::new(cli, window, cx),
+                |this, _, cx| this.may_close_window(cx),
+            );
+            spawn_and_activate(cx, opened, "Ember");
         });
-        cx.spawn(async move |cx| match opened.await {
-            Ok(_) => cx.update(|cx| cx.activate(true)),
-            Err(err) => {
-                eprintln!("bd-ember: cannot open window: {err}");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
 }
 
 fn run_headless_check() -> Result<(), String> {

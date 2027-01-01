@@ -10,9 +10,9 @@ use bd_gui::{
     prelude::*,
     resize_grips, section_label, titlebar_shell, toggle_row,
     ui::{
-        AnyElement, App, AppContext, Bounds, Context, Decorations, Entity, FocusHandle, Focusable,
-        Hsla, IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
-        Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+        AnyElement, App, AppContext, Context, Decorations, Entity, FocusHandle, Focusable, Hsla,
+        IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString, Subscription,
+        Window, div, px,
     },
 };
 use bd_pty::ShellProfile;
@@ -126,11 +126,6 @@ impl EmberWindow {
             .as_ref()
             .map(|field| cx.observe(field, |this, _, cx| this.run_find_query(cx)));
         let focus_handle = cx.focus_handle();
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.may_close_window(cx))
-                .unwrap_or(true)
-        });
 
         let mut this = Self {
             config,
@@ -318,7 +313,7 @@ impl EmberWindow {
 
     /// Whether the whole window may close now. Asks first when the user wants
     /// confirmation and any tab still has a foreground command.
-    fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn may_close_window(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.config.confirm_close_running {
             return true;
         }
@@ -542,11 +537,15 @@ impl EmberWindow {
             working_directory: cwd,
             ..CliOptions::default()
         };
-        let opts = ember_window_options(cx);
-        let opened = cx.open_window(opts, move |window, cx| {
-            window.set_window_title("Ember");
-            cx.new(|cx| EmberWindow::new(cli, window, cx))
-        });
+        let Ok(spec) = ember_window_spec() else {
+            return;
+        };
+        let opened = bd_gui::runtime::open_window_with_guard(
+            cx,
+            &spec,
+            move |window, cx| EmberWindow::new(cli, window, cx),
+            |this, _, cx| this.may_close_window(cx),
+        );
         cx.spawn(async move |_, cx| {
             let _ = opened.await;
             cx.update(|cx| cx.activate(true));
@@ -1566,14 +1565,13 @@ impl Render for EmberWindow {
     }
 }
 
-/// Standard Ember window options with Linux client decorations and app ID.
-pub fn ember_window_options(cx: &App) -> WindowOptions {
-    let mut opts = bd_gui::client_window(cx);
-    opts.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-        None,
-        size(px(1100.0), px(700.0)),
-        cx,
-    )));
-    opts.app_id = Some("org.babydragon.ember".to_string());
-    opts
+/// Standard Ember window specification with Linux client decorations and app ID.
+pub fn ember_window_spec() -> Result<bd_gui::AppWindowSpec, bd_gui::SurfaceError> {
+    Ok(bd_gui::AppWindowSpec::new(
+        "org.babydragon.ember",
+        bd_gui::LogicalSize::new(1100.0, 700.0)?,
+        bd_gui::LogicalSize::new(480.0, 400.0)?,
+        bd_gui::FrameStyle::Client,
+    )?
+    .title("Ember"))
 }
