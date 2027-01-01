@@ -8,9 +8,9 @@ mod layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bd_gui::ui::AppContext;
 use bd_pty::ShellProfile;
 use bd_terminal_view::{RenderSnapshot, TerminalConfig, TerminalCore, runtime_version};
-use gpui::AppContext;
 
 use crate::app::{EmberWindow, ember_window_options};
 use crate::cli::{HELP_TEXT, parse_args};
@@ -46,7 +46,7 @@ fn main() {
             }
         })
         .detach();
-        bd_gui::start_theme_sync(cx, bd_gui::DesktopTheme::Dark, None);
+        bd_gui::start_theme_sync(cx);
         let opts = ember_window_options(cx);
         let opened = cx.open_window(opts, move |window, cx| {
             window.set_window_title("Ember");

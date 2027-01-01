@@ -6,18 +6,18 @@ use std::process::Command;
 
 use bd_gui::{
     ButtonVariant, DesktopTheme, Icon, TextField, button_variant, drag_spacer, header_identity,
-    header_window_buttons, icon_button, modal_backdrop, modal_card, palette, pill, resize_grips,
-    section_label, titlebar_shell, toggle_row,
+    header_window_buttons, icon_button, modal_backdrop, modal_card, palette, pill,
+    prelude::*,
+    resize_grips, section_label, titlebar_shell, toggle_row,
+    ui::{
+        AnyElement, App, AppContext, Bounds, Context, Decorations, Entity, FocusHandle, Focusable,
+        Hsla, IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
+        Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+    },
 };
 use bd_pty::ShellProfile;
 use bd_terminal_view::{SearchState, TerminalEvent, TerminalView, is_safe_external_uri};
 use bd_theme::Theme;
-use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
-    WindowOptions, div, prelude::FluentBuilder, px, size,
-};
 
 use crate::cli::{CliOptions, VisualDemo};
 use crate::config::{BellPref, CursorStylePref, EmberConfig, ShellProfilePref};
@@ -837,7 +837,7 @@ impl EmberWindow {
                 let border_color = if multi_pane {
                     if is_active { p.accent } else { p.border }
                 } else {
-                    gpui::Hsla::transparent_black()
+                    Hsla::transparent_black()
                 };
                 let pane_view = self
                     .panes
@@ -932,10 +932,7 @@ impl EmberWindow {
     }
 
     fn render_header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let client = matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        );
+        let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let multi_tab = self.tabs.len() > 1;
         let single_title = self
             .tabs

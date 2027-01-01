@@ -530,7 +530,6 @@ dependencies = [
  "bd-pty",
  "bd-terminal-view",
  "bd-theme",
- "gpui",
  "serde",
  "serde_json",
  "tempfile",
@@ -560,10 +559,10 @@ dependencies = [
 name = "bd-terminal-view"
 version = "0.1.0"
 dependencies = [
+ "bd-gui",
  "bd-pty",
  "bd-theme",
  "ghostty-vt-ffi",
- "gpui",
 ]
 
 [[package]]
