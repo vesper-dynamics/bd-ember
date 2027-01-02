@@ -8,7 +8,7 @@ repository = "https://github.com/vesper-dynamics/bd-ember"
 publish = false
 
 [dependencies]
-bd-gui = { path = "../bd-gui", version = "^0.5.0" }
+bd-gui = { path = "../bd-gui", version = "^0.6.0" }
 bd-pty = { path = "../bd-pty", version = "^0.5.0" }
 bd-terminal-view = { path = "../bd-terminal-view", version = "^0.1.0" }
 bd-theme = { path = "../bd-theme", features = ["settings"], version = "^0.5.0" }

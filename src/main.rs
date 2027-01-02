@@ -40,7 +40,7 @@ fn main() {
     }
 
     RuntimeApp::new()
-        .shutdown(ShutdownPolicy::WhenAllWindowsClosed)
+        .with_shutdown(ShutdownPolicy::WhenAllWindowsClosed)
         .run(move |cx| {
             let Ok(spec) = ember_window_spec() else {
                 cx.quit();

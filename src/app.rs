@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use bd_gui::{
-    ButtonVariant, DesktopTheme, Icon, TextField, button_variant, drag_spacer, header_identity,
+    ButtonVariant, DesktopTheme, Icon, TextField, button, drag_spacer, header_identity,
     header_window_buttons, icon_button, modal_backdrop, modal_card, palette, pill,
     prelude::*,
     resize_grips, section_label, titlebar_shell, toggle_row,
     ui::{
-        AnyElement, App, AppContext, Context, Decorations, Entity, FocusHandle, Focusable, Hsla,
-        IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString, Subscription,
-        Window, div, px,
+        AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
+        KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString, Subscription, Window, div,
+        px,
     },
 };
 use bd_pty::ShellProfile;
@@ -115,7 +115,7 @@ impl EmberWindow {
 
         let find_field =
             Some(cx.new(
-                |cx| match TextField::new("Find", "Find in terminal…", "", 256, cx) {
+                |cx| match TextField::try_new("Find", "Find in terminal…", "", 256, cx) {
                     Ok(f) => f,
                     Err(_) => std::process::abort(),
                 },
@@ -931,7 +931,7 @@ impl EmberWindow {
     }
 
     fn render_header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
+        let client = bd_gui::is_client_decorated(window);
         let multi_tab = self.tabs.len() > 1;
         let single_title = self
             .tabs
@@ -1094,31 +1094,31 @@ impl EmberWindow {
             })
             .child(div().text_xs().text_color(p.muted).child(match_label))
             .child(
-                button_variant("find-prev", "Prev", ButtonVariant::Secondary).on_click(
-                    cx.listener(|this, _, _window, cx| {
+                button("find-prev", "Prev", ButtonVariant::Secondary).on_click(cx.listener(
+                    |this, _, _window, cx| {
                         if let Some(id) = this.active_pane_id()
                             && let Some(pane) = this.panes.get(&id)
                         {
                             this.find_state = pane.view.update(cx, |v, cx| v.search_prev(cx));
                             cx.notify();
                         }
-                    }),
-                ),
+                    },
+                )),
             )
             .child(
-                button_variant("find-next", "Next", ButtonVariant::Secondary).on_click(
-                    cx.listener(|this, _, _window, cx| {
+                button("find-next", "Next", ButtonVariant::Secondary).on_click(cx.listener(
+                    |this, _, _window, cx| {
                         if let Some(id) = this.active_pane_id()
                             && let Some(pane) = this.panes.get(&id)
                         {
                             this.find_state = pane.view.update(cx, |v, cx| v.search_next(cx));
                             cx.notify();
                         }
-                    }),
-                ),
+                    },
+                )),
             )
             .child(
-                button_variant("find-close", "Close", ButtonVariant::Ghost).on_click(cx.listener(
+                button("find-close", "Close", ButtonVariant::Ghost).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.close_find(window, cx);
                     },
@@ -1382,24 +1382,20 @@ impl EmberWindow {
                                 .text_color(p.muted)
                                 .child(format!("Size: {:.1} pt", self.config.font_size)),
                         )
-                        .child(
-                            button_variant("font-dec", "−", ButtonVariant::Secondary).on_click(
-                                cx.listener(|this, _, _window, cx| {
-                                    this.config.font_size =
-                                        (this.config.font_size - 1.0).clamp(8.0, 40.0);
-                                    this.apply_config_to_all_panes(cx);
-                                }),
-                            ),
-                        )
-                        .child(
-                            button_variant("font-inc", "+", ButtonVariant::Secondary).on_click(
-                                cx.listener(|this, _, _window, cx| {
-                                    this.config.font_size =
-                                        (this.config.font_size + 1.0).clamp(8.0, 40.0);
-                                    this.apply_config_to_all_panes(cx);
-                                }),
-                            ),
-                        ),
+                        .child(button("font-dec", "−", ButtonVariant::Secondary).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.config.font_size =
+                                    (this.config.font_size - 1.0).clamp(8.0, 40.0);
+                                this.apply_config_to_all_panes(cx);
+                            }),
+                        ))
+                        .child(button("font-inc", "+", ButtonVariant::Secondary).on_click(
+                            cx.listener(|this, _, _window, cx| {
+                                this.config.font_size =
+                                    (this.config.font_size + 1.0).clamp(8.0, 40.0);
+                                this.apply_config_to_all_panes(cx);
+                            }),
+                        )),
                 )
                 .child(section_label("CURSOR & BELL"))
                 .child(cursor_row)
@@ -1441,15 +1437,15 @@ impl EmberWindow {
                     })),
                 )
                 .child(div().flex().justify_end().child(
-                    button_variant("settings-done", "Done", ButtonVariant::Primary).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    button("settings-done", "Done", ButtonVariant::Primary).on_click(cx.listener(
+                        |this, _, window, cx| {
                             this.settings_open = false;
                             if let Some(id) = this.active_pane_id() {
                                 this.focus_pane(id, window, cx);
                             }
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 )),
         )
     }
@@ -1486,18 +1482,20 @@ impl EmberWindow {
                         .justify_end()
                         .gap(px(8.0))
                         .child(
-                            button_variant("confirm-cancel", "Cancel", ButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _window, cx| {
+                            button("confirm-cancel", "Cancel", ButtonVariant::Secondary).on_click(
+                                cx.listener(|this, _, _window, cx| {
                                     this.confirm_close = None;
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                         .child(
-                            button_variant("confirm-kill", confirm, ButtonVariant::Danger)
-                                .on_click(cx.listener(move |this, _, window, cx| match pane {
+                            button("confirm-kill", confirm, ButtonVariant::Danger).on_click(
+                                cx.listener(move |this, _, window, cx| match pane {
                                     Some(id) => this.force_close_pane(id, window, cx),
                                     None => window.remove_window(),
-                                })),
+                                }),
+                            ),
                         ),
                 ),
         )
@@ -1567,11 +1565,11 @@ impl Render for EmberWindow {
 
 /// Standard Ember window specification with Linux client decorations and app ID.
 pub fn ember_window_spec() -> Result<bd_gui::AppWindowSpec, bd_gui::SurfaceError> {
-    Ok(bd_gui::AppWindowSpec::new(
+    Ok(bd_gui::AppWindowSpec::try_new(
         "org.babydragon.ember",
-        bd_gui::LogicalSize::new(1100.0, 700.0)?,
-        bd_gui::LogicalSize::new(480.0, 400.0)?,
+        bd_gui::LogicalSize::try_new(1100.0, 700.0)?,
+        bd_gui::LogicalSize::try_new(480.0, 400.0)?,
         bd_gui::FrameStyle::Client,
     )?
-    .title("Ember"))
+    .with_title("Ember"))
 }
