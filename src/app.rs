@@ -743,7 +743,7 @@ impl EmberWindow {
                 let left = concat!(
                     "printf '\\033]2;build — bd-ember\\007'; ",
                     "printf '\\033[1;35m$ cargo test --workspace\\033[0m\\r\\n'; ",
-                    "printf '   Compiling bd-pty v0.5.0-dev\\r\\n'; ",
+                    "printf '   Compiling bd-pty v0.5.0\\r\\n'; ",
                     "printf '   Compiling ghostty-vt-ffi v0.1.0\\r\\n'; ",
                     "printf '   Compiling bd-terminal-view v0.1.0\\r\\n'; ",
                     "printf '   Compiling bd-ember v0.1.0\\r\\n'; ",
